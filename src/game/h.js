@@ -283,10 +283,14 @@ export class h {
           await unloadWorldSpritesAsync();
           worldLevel = 0;
           await loadWorldSpritesForLevel(0);
+          // Las ubicaciones 53-59 de la cinemática viven en el recurso 7.
+          try { await c.loadResourceById(7); } catch (_e) {}
           if (!cinemaScreen) cinemaScreen = new CinemaScreen();
+          // Nueva partida: sólo el prólogo (escena 1). El resto de escenas
+          // se dispara desde el juego con el evento 18.
           cinemaScreen.showNewGameMenu();
           inGameState = false;
-          sceneCounter = 1;
+          sceneCounter = 0;
           if (n.isSoundEnabled()) n.playSound(58, -1);
           gameState = 4;
           m.setNextScreen(cinemaScreen);
@@ -294,20 +298,73 @@ export class h {
         return;
       }
 
-      case 22:
-      case 25: {
-        gameState = 1;
-        if (cinemaScreen && cinemaScreen.scene > 7) sceneCounter = 0;
-        if (sceneCounter !== 0) {
-          m.setNextScreen(WaitScreen.createWaitScreen(-1));
-          loadWorldSpritesForLevel(worldLevel).then(() => {
-            gameState = 4;
-            if (n.isSoundEnabled()) n.playSound(58, -1);
-            m.setNextScreen(cinemaScreen);
-          });
+      // d.java:630-661. El juego dispara este evento cuando i.r cambia de
+      // valor: hay que mostrar la escena de esa ubicación antes de seguir.
+      case 18: {
+        if (!obj) {
+          // Evento 18 sin objeto: reanudar la partida (d.java:631-633).
+          if (gameScreen) {
+            gameScreen.r = -1;
+            gameScreen.storyLevel = -1;
+            inGameState = true;
+            gameState = 3;
+            m.setNextScreen(gameScreen);
+          }
           return;
         }
+        const level = typeof obj.storyLevel === 'number' ? obj.storyLevel : worldLevel;
+        worldLevel = level;
+        gameState = 1;
+        (async () => {
+          try {
+            m.setNextScreen(WaitScreen.createWaitScreen(-1));
+            await waitForScreen(WaitScreen);
+            await loadWorldSpritesForLevel(level);
+            // Las ubicaciones 53-59 viven en el recurso 7.
+            try { await c.loadResourceById(7); } catch (_e) {}
+            if (!cinemaScreen) cinemaScreen = new CinemaScreen();
+            cinemaScreen.enterLocation(level);
+            inGameState = false;
+            if (n.isSoundEnabled()) n.playSound(58, -1);
+            gameState = 4;
+            m.setNextScreen(cinemaScreen);
+          } catch (_e) {
+            // Si falla la carga, no bloquear la partida.
+            if (gameScreen) {
+              gameScreen.r = -1;
+              gameScreen.storyLevel = -1;
+              inGameState = true;
+              gameState = 3;
+              m.setNextScreen(gameScreen);
+            }
+          }
+        })();
+        return;
+      }
+
+      case 22:
+      case 25: {
+        const cinema = cinemaScreen;
+        const fromCinema = cinema != null && obj === cinema;
+        // Escena de ubicación terminada: volver al mismo juego sin recargar.
+        if (fromCinema && cinema.mode === 'location' && gameScreen) {
+          cinema.mode = 'idle';
+          sceneCounter = 0;
+          gameScreen.r = -1;
+          gameScreen.storyLevel = -1;
+          inGameState = true;
+          gameState = 3;
+          m.setNextScreen(gameScreen);
+          return;
+        }
+        // Prólogo de partida nueva terminado: arrancar el mundo desde cero.
+        if (fromCinema && cinema.mode === 'intro') {
+          cinema.mode = 'idle';
+          sceneCounter = 0;
+          worldLevel = 0;
+        }
         if (eventId === 22) inGameState = false;
+        gameState = 1;
         loadGameWorldResources().then(() => startOrResumeGame());
         return;
       }
@@ -411,15 +468,18 @@ async function unloadWorldSpritesAsync() {
 }
 
 async function loadWorldSpritesForLevel(level) {
-  try { await c.loadResources(24); } catch (_e) {}
-  const levelGroups = {
+  // Estos números son IDs de recurso (25=ay.png, 30=bd.png, ...), no IDs de
+  // grupo; assets/g sólo define 2 grupos. loadResources() fallaba en silencio
+  // y las ilustraciones de las cinemáticas nunca se cargaban.
+  try { await c.loadResourceById(24); } catch (_e) {}
+  const levelResources = {
     0: [25,26,27,28,29],
     1: [31], 2: [30,43], 3: [36], 4: [37], 5: [38],
     6: [39,41], 7: [40,48], 8: [42], 9: [44], 10: [46,2]
   };
-  const groups = levelGroups[level] || [];
-  for (const g of groups) {
-    try { await c.loadResources(g); } catch (_e) {}
+  const ids = levelResources[level] || [];
+  for (const id of ids) {
+    try { await c.loadResourceById(id); } catch (_e) {}
   }
 }
 

@@ -1,5 +1,5 @@
 import { Screen, SCREEN_W, SCREEN_H } from './p.js';
-import * as c from './c.js';
+import { c } from './c.js';
 import * as m from './m.js';
 import { e } from './e.js';
 import { b, getRowHeight } from './b.js';
@@ -14,8 +14,20 @@ function getString(id) {
 
 export class d extends Screen {
   static aMenuWidth = Math.floor(SCREEN_W * 85 / 100);
-  static aLocationSpriteIds = new Int16Array([-1, 53, 54, 55, 56, 57, 58, 59, -1, -1, 22, 23, 24, 25, 43, 26, 27, 28, 29, 30, 31, 32]);
+  // d.java (static {}): la tabla short[] a indexa los mensajes del prólogo.
+  // El índice 1 es 53 y la serie termina en 59 para la séptima escena; la
+  // ilustración sólo aparece en las escenas 2..6 (297 = assets/ay.png ...
+  // 301 = assets/bc.png). La escena 1 no lleva imagen y la 7 tampoco.
+  static aIntroMessages = new Int16Array([-1, 53, 54, 55, 56, 57, 58, 59]);
+  static aIntroSceneSprites = new Int16Array([-1, -1, 297, 298, 299, 300, 301, -1]);
+  // d.java:392-477 (enterLocation). Ilustración por nivel de historia; los
+  // niveles 2, 6 y 7 cambian de imagen en visitas posteriores.
+  static aLocationSceneSprites = new Int16Array([-1, 304, 302, 318, 320, 321, 330, 331, 333, 335]);
   static bLocationMessages = new Int32Array([-1, 124, 68, 143, 128, 169, 167, 176, 37, 151]);
+  // d.java:6 (campo e): separación entre ilustración, texto y bordes.
+  static BORDER = SCREEN_H > 129 ? 6 : 1;
+  static FOG_COLS = (SCREEN_W >> 4) + 1;
+  static FOG_ROWS = (SCREEN_H >> 4) + 1;
 
   constructor() {
     super();
@@ -24,21 +36,31 @@ export class d extends Screen {
     this.transitionTime = 0;
     this.transitionActive = false;
     this.transitionReverse = false;
-    this.locationSprite = -1;
+    this.autoAdvanceTime = 0;
+    this.illustrationSprite = -1;
+    this.illustrationY = 0;
     this.spriteHeight = 0;
     this.textOffsetY = 0;
     this.textAreaHeight = 0;
     this.message = null;
     this.list = null;
     this.sceneNeedsLoad = false;
+    this.pendingSkip = false;
     this.isContinueMode = false;
+    this.mode = 'idle';
+    this.locationLevel = -1;
+    this.visitIndex = 0;
+    this.locationVisits = Object.create(null);
   }
 
   showContinueGameMenu() {
+    this.mode = 'continue';
     this.isContinueMode = true;
     this.scene = 1;
-    this.locationSprite = -1;
+    this.illustrationSprite = -1;
+    this.illustrationY = 0;
     this.spriteHeight = 0;
+    this.pendingSkip = false;
     this.setTitle('', 0);
     this.setTitle(getString(2), 1);
     this.sceneNeedsLoad = true;
@@ -46,12 +68,42 @@ export class d extends Screen {
   }
 
   showNewGameMenu() {
+    this.mode = 'intro';
+    this.locationLevel = 0;
     this.isContinueMode = false;
     this.scene = 1;
-    this.locationSprite = -1;
+    this.illustrationSprite = -1;
+    this.illustrationY = 0;
     this.spriteHeight = 0;
+    this.pendingSkip = false;
+    this.visitIndex = 0;
+    this.locationVisits = Object.create(null);
     this.setTitle(getString(3), 0);
     this.setTitle(getString(33), 1);
+    this.sceneNeedsLoad = true;
+    this.beginSceneTransition(false);
+  }
+
+  // d.java:392-477. Cada escena de ubicación se muestra cuando el juego
+  // dispara el evento 18 (h.b = r), no formando una secuencia al empezar.
+  enterLocation(level) {
+    this.mode = 'location';
+    this.locationLevel = level;
+    this.isContinueMode = false;
+    this.scene = level;
+    this.illustrationSprite = -1;
+    this.illustrationY = 0;
+    this.spriteHeight = 0;
+    this.pendingSkip = false;
+    this.visitIndex = this.locationVisits[level] || 0;
+    this.locationVisits[level] = this.visitIndex + 1;
+    if (level === 8) {
+      this.setTitle(getString(4), 0);
+      this.setTitle(getString(5), 1);
+    } else {
+      this.setTitle(getString(3), 0);
+      this.setTitle('', 1);
+    }
     this.sceneNeedsLoad = true;
     this.beginSceneTransition(false);
   }
@@ -61,6 +113,7 @@ export class d extends Screen {
     this.transitionTime = 0;
     this.transitionActive = true;
     this.transitionReverse = Boolean(reverse);
+    this.autoAdvanceTime = 0;
   }
 
   update(deltaMs) {
@@ -78,12 +131,45 @@ export class d extends Screen {
       if (this.transitionFrame >= 6) {
         this.transitionActive = false;
         this.transitionFrame = 0;
-        this.advanceScene();
+        this.transitionTime = 0;
+        // La transición de entrada (false) sólo revela la escena; la de
+        // cierre (true) confirma que el jugador terminó de leerla.
+        if (this.transitionReverse) {
+          this.transitionReverse = false;
+          this.advanceScene();
+        }
+      }
+      return;
+    }
+
+    // d.java:240-243 sólo acumula los 3000 ms en modo "continuar".
+    if (this.isContinueMode) {
+      this.autoAdvanceTime += deltaMs;
+      if (this.autoAdvanceTime > 3000) {
+        this.autoAdvanceTime = 0;
+        this.beginSceneTransition(true);
       }
     }
   }
 
   advanceScene() {
+    // d.java:advanceSceneTimer. Al terminar la transición de cierre (Ok/Skip)
+    // avanza una escena del prólogo; sólo se avanza al pulsar, nunca por dt.
+    if (this.mode === 'intro') {
+      if (this.pendingSkip || this.scene >= 7) {
+        this.finishIntro();
+        return;
+      }
+      this.scene++;
+      this.sceneNeedsLoad = true;
+      this.beginSceneTransition(false);
+      return;
+    }
+    if (this.mode === 'location') {
+      // Vuelve al juego y limpia el disparador de historia (i.r = -1).
+      m.postEvent(25, this);
+      return;
+    }
     if (this.scene >= 1 && this.scene <= 7) {
       this.scene++;
       if (this.scene > 7) {
@@ -95,52 +181,97 @@ export class d extends Screen {
     }
   }
 
+  finishIntro() {
+    this.pendingSkip = false;
+    m.postEvent(25, this);
+  }
+
+  locationSpriteFor(level, visit) {
+    if (level < 0 || level >= d.aLocationSceneSprites.length) return -1;
+    // d.java:402-472: el segundo pase por la cueva/ciudad usa otra imagen y
+    // a partir del tercero sólo queda el texto.
+    if (level === 2) return visit === 0 ? 302 : (visit === 1 ? 334 : -1);
+    if (level === 6) return visit === 0 ? 330 : (visit === 1 ? 332 : -1);
+    if (level === 7) return visit === 0 ? 331 : -1;
+    return d.aLocationSceneSprites[level];
+  }
+
+  locationMessageFor(level, visit) {
+    if (level === 2) return visit === 0 ? 68 : (visit === 1 ? 69 : 70);
+    if (level === 6) return visit === 0 ? 167 : (visit === 1 ? 168 : 36);
+    if (level === 7) return visit === 0 ? 176 : 36;
+    if (level >= 0 && level < d.bLocationMessages.length) return d.bLocationMessages[level];
+    return -1;
+  }
+
   loadScene(scene) {
-    if (scene >= 0 && scene < d.aLocationSpriteIds.length) {
-      this.locationSprite = d.aLocationSpriteIds[scene];
-    } else {
-      this.locationSprite = -1;
+    let sprite = -1;
+    let msgId = -1;
+
+    if (this.mode === 'intro') {
+      if (scene >= 0 && scene < d.aIntroSceneSprites.length) sprite = d.aIntroSceneSprites[scene];
+      if (scene >= 0 && scene < d.aIntroMessages.length) msgId = d.aIntroMessages[scene];
+    } else if (this.mode === 'location') {
+      sprite = this.locationSpriteFor(this.locationLevel, this.visitIndex);
+      msgId = this.locationMessageFor(this.locationLevel, this.visitIndex);
+    } else if (scene >= 0 && scene < d.bLocationMessages.length) {
+      msgId = d.bLocationMessages[scene];
     }
 
-    if (this.locationSprite >= 0) {
-      try { this.spriteHeight = c.getSpriteData(this.locationSprite, 3); } catch (_e) { this.spriteHeight = 0; }
+    this.illustrationSprite = sprite;
+    if (sprite >= 0) {
+      try { this.spriteHeight = c.getSpriteData(sprite, 3); } catch (_e) { this.spriteHeight = 0; }
     } else {
       this.spriteHeight = 0;
     }
 
-    if (scene >= 0 && scene < d.bLocationMessages.length) {
-      const msgId = d.bLocationMessages[scene];
-      if (msgId >= 0) {
-        this.showMessage(msgId);
-        return;
-      }
+    if (msgId >= 0) {
+      this.showMessage(msgId);
+      return;
     }
     this.list = null;
   }
 
   showMessage(messageId) {
     const text = getString(messageId);
-    const item = new e(text ?? '', SCREEN_W - 20, 2);
+    // d.java:showMessage -> new e(texto, d.a (=85% del ancho), 2).
+    const item = new e(text ?? '', d.aMenuWidth, 2);
     this.message = item;
-    this.textAreaHeight = item.totalH ?? item.c ?? 0;
+    this.textAreaHeight = item.totalH ?? 0;
+    const rowH = getRowHeight();
+    const border = d.BORDER;
 
-    if (this.locationSprite >= 0 && this.spriteHeight > 0) {
-      const availH = SCREEN_H - this.spriteHeight - getRowHeight();
-      this.textOffsetY = this.spriteHeight;
-      this.list = new b([item], availH > 0 ? availH : SCREEN_H - getRowHeight() * 2, null, null);
+    let listHeight;
+    if (this.illustrationSprite >= 0 && this.spriteHeight > 0) {
+      // d.java:computeListHeight: la ilustración y el texto se centran en el
+      // espacio que queda sobre la barra de teclas; si el texto no cabe, la
+      // lista se recorta y se puede desplazar con 1/2.
+      const availH = SCREEN_H - this.spriteHeight - border - rowH;
+      let offsetY = 0;
+      if (availH > this.textAreaHeight) {
+        offsetY = (availH - this.textAreaHeight) >> 1;
+        listHeight = this.textAreaHeight;
+      } else {
+        listHeight = availH;
+      }
+      this.illustrationY = offsetY + border + (this.spriteHeight >> 1);
+      this.textOffsetY = offsetY + border + this.spriteHeight + border;
     } else {
-      this.textOffsetY = Math.max(0, (SCREEN_H - this.textAreaHeight) >> 1);
-      this.list = new b([item], SCREEN_H - getRowHeight() * 2, null, null);
+      this.illustrationY = 0;
+      this.textOffsetY = Math.max(rowH + 4, (SCREEN_H - this.textAreaHeight) >> 1);
+      listHeight = SCREEN_H;
     }
+    this.list = new b([item], listHeight, null, null);
   }
 
   paintScreen(graphics) {
     graphics.setColor(0);
     graphics.fillRect(0, 0, SCREEN_W, SCREEN_H);
 
-    if (this.locationSprite >= 0) {
-      const y = this.spriteHeight > 0 ? this.spriteHeight : (SCREEN_H >> 1);
-      try { c.drawSprite(this.locationSprite, SCREEN_W >> 1, y, graphics); } catch (_e) {}
+    if (this.illustrationSprite >= 0 && this.spriteHeight > 0) {
+      try {
+        c.drawSprite(this.illustrationSprite, SCREEN_W >> 1, this.illustrationY, graphics);
+      } catch (_e) {}
     }
 
     if (this.list) {
@@ -151,19 +282,29 @@ export class d extends Screen {
     }
 
     this.paintFogOverlay(graphics);
+    graphics.setClip(0, 0, SCREEN_W, SCREEN_H);
   }
 
+  // d.java:paintFogOverlay. La transición se dibuja con los seis tiles de
+  // ax.png (sprites 291..296) en rejilla de 16 px: 291 es negro total y 296
+  // casi transparente. Al revelar se avanza 291+d; al cerrar se retrocede
+  // desde 296 hasta 291.
   paintFogOverlay(graphics) {
-    if (!this.transitionActive || this.transitionFrame <= 0 || this.transitionFrame >= 6) return;
-    const cols = Math.floor(SCREEN_W / 16) + 1;
-    const rows = Math.floor(SCREEN_H / 16) + 1;
-    const size = this.transitionFrame * 4;
-    graphics.setColor(0);
-    for (let x = 0; x < cols; x++) {
-      for (let y = 0; y < rows; y++) {
-        graphics.fillRect(x * 16, y * 16, size, size);
+    if (!this.transitionActive) return;
+    if (this.mode === 'continue') {
+      try { graphics.setClip(0, this.textOffsetY, SCREEN_W, this.textAreaHeight); } catch (_e) {}
+    } else {
+      try { graphics.setClip(0, 0, SCREEN_W, SCREEN_H); } catch (_e) {}
+    }
+    const base = this.transitionReverse ? 296 : 291;
+    const frame = this.transitionFrame;
+    for (let col = 0; col < d.FOG_COLS; col++) {
+      for (let row = 0; row < d.FOG_ROWS; row++) {
+        const sprite = this.transitionReverse ? base - frame : base + frame;
+        try { c.drawSprite(sprite, col << 4, row << 4, graphics); } catch (_e) {}
       }
     }
+    try { graphics.setClip(0, 0, SCREEN_W, SCREEN_H); } catch (_e) {}
   }
 
   keyPressed(keyCode) {
@@ -171,10 +312,20 @@ export class d extends Screen {
     if (keyCode === 1) this.list?.scrollDown?.();
     else if (keyCode === 2) this.list?.scrollUp?.();
     else if (keyCode === 5 || keyCode === 7 || keyCode === 15) {
-      if (this.scene >= 7) {
-        this.scene = 8;
-        m.postEvent(25, null);
-      } else {
+      this.beginSceneTransition(true);
+    } else if (keyCode === 6) {
+      // Skip: cierra la escena con la transición inversa. En el prólogo
+      // salta directamente al final (d.java: b = 7 -> avance -> evento 22).
+      if (this.mode === 'intro') {
+        this.pendingSkip = true;
+        this.beginSceneTransition(true);
+      } else if (this.mode === 'location') {
+        this.beginSceneTransition(true);
+      } else if (this.scene >= 1 && this.scene < 7) {
+        this.scene = 7;
+        this.sceneNeedsLoad = true;
+        this.beginSceneTransition(true);
+      } else if (this.scene === 7) {
         this.beginSceneTransition(true);
       }
     }
@@ -185,9 +336,21 @@ export class d extends Screen {
     this.transitionFrame = 0;
     this.transitionTime = 0;
     this.transitionActive = false;
+    this.transitionReverse = false;
+    this.autoAdvanceTime = 0;
     this.message = null;
     this.list = null;
-    this.locationSprite = -1;
+    this.illustrationSprite = -1;
+    this.illustrationY = 0;
+    this.spriteHeight = 0;
+    this.textOffsetY = 0;
+    this.textAreaHeight = 0;
+    this.pendingSkip = false;
+    this.mode = 'idle';
+    this.locationLevel = -1;
+    this.visitIndex = 0;
+    this.locationVisits = Object.create(null);
+    this.isContinueMode = false;
     this.setTitle(getString(3), 0);
     this.setTitle('', 1);
   }

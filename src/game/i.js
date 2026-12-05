@@ -516,6 +516,10 @@ export class i extends Screen {
     this.D = 0;
     this.an = false;
     this.m = -1;
+    // i.java:483 `byte r = -1`. Sin este valor inicial el bloque de historia
+    // de update() se disparaba en cada frame con r === undefined.
+    this.r = -1;
+    this.storyLevel = -1;
     this.aProgress = 0;
     this.A = Array(256).fill(0);
     // i.java:7139 inicializa la energía/vida a 100. Dejarla a 0 hacía que
@@ -611,6 +615,14 @@ export class i extends Screen {
       i.updateEntities.call(this);
     } catch (_e) {
       
+    }
+    // i.java:690-696: r es el nivel de la escena de historia pendiente.
+    // Al dispararse se abre la cinemática de esa ubicación (evento 18) y se
+    // detiene el update de este frame. false/true/null no son niveles.
+    if (typeof this.r === 'number' && this.r >= 2 && this.r <= 9) {
+      this.storyLevel = this.r;
+      this.r = -1;
+      mEngine.postEvent(18, this);
     }
   }
 
@@ -928,13 +940,6 @@ isDaytime() {
     }
 
     this.handleEntityPrompt(true, this.a);
-    if (this.r !== -1) {
-      if (typeof this.d === 'function') this.setFlagAn();
-      if (typeof this.h === 'object' && this.h !== null) this.h.b = this.r;
-      if (this.r === 8 && typeof this.y === 'function') this.clearEntityViews();
-      this.m?.a?.(18, this);
-      return;
-    }
 
     if (this.G !== null) {
       if (this.w === true) this.legacyDialogAdvance();
@@ -1056,7 +1061,7 @@ isDaytime() {
   static updatePlacementState(paramInt) {
     if (this.oVal !== 0 && this.D > 0 && this.D < 600) {
       this.clearEntityViews();
-      this.updatePickups();
+      i.updatePickups.call(this);
       return;
     }
   }

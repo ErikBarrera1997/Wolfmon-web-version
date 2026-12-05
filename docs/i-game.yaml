@@ -660,8 +660,8 @@ debug_controls:
     default: false
     effect: >
       Sprite/atlas instrumentation located in src/resources/c.js. i.js itself
-      emits no render or HUD drawing and has a single console log, [mapa],
-      reported once per completed map-sprite step.
+      emits no render or HUD drawing and has a single console log, [sprites],
+      produced from the per-frame capture started by _renderAll().
 
 maintenance_notes:
   - "Use i.java as a reference for intent, but verify each call against its signature and actual state."
@@ -1216,4 +1216,150 @@ log_analysis_2026_11_18:
       - "grep sin _mapSpritePending/_mapSpriteSnapshot/_markMapSpriteMove/_flushMapSpriteMove/trackMapSprite/fromX/fromY/TEMP AUDIT/_dbgRequestedIds en src/."
       - "node --check src/game/i.js -> OK."
       - "npm test -> 33/33."
+
+  cinema_restore_2026_12_04:
+    source: "Reporte del usuario: las cinemáticas y los cuadros de diálogo del inicio de una partida nueva no se veían."
+    diagnosis:
+      import: >
+        src/game/d.js importaba `import * as c from './c.js'` (namespace) pero
+        src/game/c.js sólo exporta la clase `c`. Por eso getString(),
+        getSpriteData() y drawSprite() no existían en el namespace y cada
+        llamada caía en un try/catch vacío: mensajes vacíos, spriteHeight=0 y
+        ninguna ilustración de escena.
+      timing: >
+        update() llamaba a advanceScene() al terminar cualquier transición,
+        incluida la de entrada. Las siete escenas se sucedían solas en ~2 s.
+        d.java sólo avanza cuando termina una transición inversa
+        (beginSceneTransition(true)), disparada por tecla o, en modo continuar,
+        por el temporizador de 3000 ms (d.java:226-243).
+      overlay: >
+        paintFogOverlay() dibujaba cuadros negros de frame*4 px cada 16 px; a
+        partir del frame 4 cubrían toda la pantalla y ocultaban la escena.
+      resources: >
+        Las ubicaciones 53-59 usadas por la cinemática pertenecen al recurso 7.
+        h.js cargaba los grupos 25-29 (inexistentes en assets/g) antes de la
+        cinemática, pero el recurso 7 sólo se cargaba después, en
+        createOffscreenBuffers().
+    change:
+      - "d.js importa la clase: `import { c } from './c.js'`."
+      - "update() respeta transitionReverse: la entrada sólo revela la escena; la salida llama a advanceScene()."
+      - "La espera de tecla es la norma; isContinueMode acumula 3000 ms para auto-avanzar, como d.java."
+      - "Ok/teclas 5, 7 y 15 inician la transición inversa. Skip (6) termina la escena actual."
+      - "Se retira el enrejado negro de paintFogOverlay(); paintScreen() restaura el clip 0,0,176,208."
+      - "h.js case 16 carga el recurso 7 con loadResourceById(7) antes de showNewGameMenu()."
+    verification:
+      - "Sonda Node: tras la entrada la escena sigue en 1, sprite=53, spriteHeight=17 y el mensaje 124 tiene 7 líneas."
+      - "Sonda Node: sin tecla la escena no cambia."
+      - "node --check src/game/d.js, src/game/h.js y src/game/i.js -> OK."
+      - "npm test -> 33/33."
+
+  cinema_timing_2026_12_04:
+    source: >
+      Reporte del usuario: las escenas ya se veían, pero salían todas seguidas
+      antes de jugar. Deben aparecer en el momento de la historia que toca.
+    diagnosis:
+      scenes: >
+        d.advanceScene() incrementaba scene de 1 a 7 con cada Ok. Las siete
+        escenas de bLocationMessages (124, 68, 143, 128, 169, 167, 176) no son
+        un prólogo continuo: son los cuadros de historia de las ubicaciones
+        1..9, incluidos el final (151) y la muerte/continuar (37). Mostrarlas
+        todas al empezar arruinaba el orden narrativo.
+      trigger: >
+        i.java:690-696 publica el evento 18 cuando i.r != -1; h.java:630-661
+        carga el mundo, fija h.b = r y muestra la cinemática de esa ubicación
+        (enterLocation, d.java:392-477). En el port el evento 18 no existía y
+        la comprobación de r estaba en advanceTimers(), un método que nunca se
+        llama; además this.m no era el motor y this.r arrancaba undefined.
+    change:
+      - "d.js: nuevo enterLocation(level) que muestra la escena/mensaje de la ubicación (modo 'location')."
+      - "d.js: advanceScene() termina la escena y postea el evento 25; ya no encadena 1..7. Skip termina la escena actual."
+      - "d.js: 'intro' es sólo la escena 1 (tótem); el resto llega por evento 18."
+      - "h.js: case 16 muestra únicamente el prólogo y deja sceneCounter=0."
+      - "h.js: nuevo case 18 que carga recursos de la ubicación y abre CinemaScreen.enterLocation(level)."
+      - "h.js: case 22/25 distingue el evento 25 de la cinemática (obj === cinemaScreen) del 25 del menú; al cerrar una ubicación vuelve al mismo gameScreen sin recargar."
+      - "i.js: resetGameState() inicializa r = -1 y storyLevel = -1."
+      - "i.js: update() publica el evento 18 cuando r está entre 2 y 9, guarda storyLevel y limpia r."
+    verification:
+      - "Sonda Node: showNewGameMenu() revela sólo la escena 1; Ok/Skip la termina sin pasar a la 2."
+      - "Sonda Node: enterLocation(2) muestra sprite 54 y 'Oh God! It is real!'; 3..7 y 8/9 muestran sus mensajes."
+      - "node --check src/game/d.js, src/game/h.js y src/game/i.js -> OK."
+      - "npm test -> 33/33."
+
+  cinema_illustrations_2026_12_04:
+    source: >
+      Reporte del usuario: la secuencia de cinemáticas ya está en el momento
+      correcto, pero sólo se ven los cuadros de diálogo; falta la ilustración.
+      Indica que ay.png es la imagen que debe aparecer.
+    diagnosis:
+      paint: >
+        d.paintScreen() sólo dibujaba el sprite de ubicación 53-59 tomado de
+        d.aLocationSpriteIds. Esos IDs son iconos pequeños del mapa (30x17 en
+        ag.png), no las ilustraciones de la escena. d.java:127-151 y 252-296
+        usan la variable m con 297..301 para el prólogo y 302..335 para
+        enterLocation; c.drawSprite(SCREEN_W>>1, e + n/2, m, g) las centra
+        encima del diálogo.
+      loading: >
+        h.loadWorldSpritesForLevel() llamaba a c.loadResources(25), (30), (36)…
+        pero loadResources() recibe IDs de grupo y assets/g sólo define 2
+        grupos ([4,5] y [62,58,59,60,61]). Cada llamada lanzaba y el catch
+        vacío la ocultaba, así que los recursos 25-29/30/36/38/40/44 nunca se
+        cargaban y drawSprite() salía sin imagen. ay.png es el recurso 25,
+        sprite 297 (125x78, ancla 62,39).
+    change:
+      - "d.js: aIntroSceneSprites usa [ -1, -1, 297..301, -1 ] (imágenes en las escenas 2..6) y aIntroMessages el short[] a de d.java: [ -1, 53..59 ]."
+      - "d.js: aLocationSceneSprites reproduce enterLocation: 2->302/334, 3->318, 4->320, 5->321, 6->330/332, 7->331, 8->333, 9->335, 1->304."
+      - "d.js: locationMessageFor() conserva los mensajes alternativos de las visitas 2 y 3 (68/69/70, 167/168/36, 176/36)."
+      - "d.js: showMessage() centra la ilustración y el texto como computeListHeight() de d.java (borde 6, alto real del sprite)."
+      - "h.js: loadWorldSpritesForLevel() usa loadResourceById() para los IDs de recurso, incluidos 24 (ax.png) y 25..29 (ay..bc.png)."
+    verification:
+      - "Sonda Node con Image.decodePNG falso: showNewGameMenu() deja escena 1 sin imagen y mensaje 53."
+      - "Sonda Node: la escena 2 dibuja el sprite 297 (125x78, ancla 62,39) y el texto 54 debajo."
+      - "Sonda Node: enterLocation(2) -> 302/51; segunda visita -> 334/78; tercera -> sin imagen y mensaje 70."
+      - "Sonda Node: enterLocation(5) -> 321/107 y mensaje 169."
+      - "node --check src/game/d.js y src/game/h.js -> OK."
+      - "npm test -> 33/33."
+
+  cinema_intro_sequence_2026_12_04:
+    source: >
+      Reporte del usuario: la cinemática de partida nueva debe recorrer ay.png
+      .. bc.png, con su animación de transición, y el texto de cada escena es
+      incorrecto.
+    diagnosis:
+      messages: >
+        d.js usaba bLocationMessages[scene] (124, 68, 143...) también para el
+        prólogo. Esa tabla es la de enterLocation. El prólogo usa el short[] a
+        de d.java: escena 1 -> 53, 2 -> 54, 3 -> 55, 4 -> 56, 5 -> 57, 6 -> 58,
+        7 -> 59. Las ilustraciones 297..301 corresponden a las escenas 2..6; la
+        1 y la 7 no llevan imagen.
+      advance: >
+        advanceScene() terminaba el prólogo entero en la primera escena. d.java
+        (advanceSceneTimer) incrementa la escena al acabar la transición inversa
+        y vuelve a abrir con beginSceneTransition(false). Sólo se avanza al
+        pulsar Ok/Skip; el temporizador de 3000 ms es exclusivo del modo
+        continuar.
+      overlay: >
+        Faltaba paintFogOverlay(). d.java lo pinta al final de paintScreen con
+        los tiles de ax.png (sprites 291..296, recurso 24) en rejilla de 16 px:
+        291 es negro total y 296 casi transparente. Al revelar usa 291 + frame;
+        al cerrar, 296 - frame.
+      wrapping: >
+        e.js consideraba un único corte por línea, así que partía el diálogo en
+        una palabra por línea. e.java acumula segmentos hasta que el siguiente
+        no cabe (cortes '\n', ' ' y '-'), con recorte carácter a carácter para
+        palabras más anchas que la línea.
+    change:
+      - "d.js: aIntroMessages [ -1, 53..59 ] y aIntroSceneSprites [ -1, -1, 297..301, -1 ]."
+      - "d.js: advanceScene() en modo intro avanza 1->7 y al terminar la 7 postea el evento 25."
+      - "d.js: Skip (6) marca pendingSkip y cierra la transición; al acabar termina el prólogo."
+      - "d.js: paintFogOverlay() dibuja 12x14 tiles de ax.png con transitionFrame 0..5 y transitionReverse."
+      - "d.js: showMessage() usa el ancho d.aMenuWidth (85%), borde 6 y centra imagen+texto; illustrationY/textOffsetY salen de computeListHeight()."
+      - "e.js: algoritmo de ajuste de línea reescrito según e.java (acumulación de segmentos y fallback por carácter)."
+      - "h.js: loadWorldSpritesForLevel(0) ya carga 24 y 25..29 antes de showNewGameMenu()."
+    verification:
+      - "Sonda Node: escena 1 mensaje 53 sin imagen; escenas 2..6 sprites 297..301 con mensajes 54..58; escena 7 mensaje 59 sin imagen."
+      - "Sonda Node: la transición de cierre recorre 296..291 y la de apertura 291..296."
+      - "Sonda Node: el texto se reparte en 3-5 líneas por escena (ya no una palabra por línea)."
+      - "node --check src/game/d.js, src/game/e.js y src/game/h.js -> OK."
+      - "npm test -> 33/33."
+
 

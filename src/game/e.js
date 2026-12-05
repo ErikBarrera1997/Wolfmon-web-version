@@ -28,66 +28,80 @@ export class e {
     this.iconSprites = iconIds || null;
 
     const lines = [];
-    let pos = 0;
-    let lineNum = 0;
-    while (pos < text.length) {
-      const avail = this.iconInlineH > 0 && lineNum === 0
-        ? width - iconW - 5
-        : width;
-      let bestEnd = -1;
-      let bestWidth = 0;
+    const lineHeight = this.font.getHeight();
+    let lineIndex = 0;
+    let lineStart = 0;
+    // e.java:39-478. Se acumulan segmentos hasta que el siguiente ya no cabe;
+    // sólo entonces se cierra la línea. Los cortes válidos son salto de línea,
+    // espacio y guion (e.a = { '\n', ' ', '-' }).
+    while (lineStart < text.length) {
+      const avail = (this.iconInlineH + lineIndex * lineHeight >= this.iconH)
+        ? width
+        : width - iconW - 5;
+      let pos = lineStart;
       let curX = 0;
-      let segStart = pos;
-      for (let ci = 0; ci <= BREAK_CHARS.length; ci++) {
-        const ch = ci < BREAK_CHARS.length ? BREAK_CHARS[ci] : null;
-        let idx;
-        if (ch === null) {
-          idx = text.length;
-        } else {
-          idx = text.indexOf(ch, pos);
-          if (idx === -1 || (ci > 0 && idx <= pos)) continue;
-          if (ci > 0 && idx > pos) idx++;
-        }
-        if (idx === pos) {
-          if (ci === 0) {
-            bestEnd = pos + 1;
-            bestWidth = 0;
+      let done = false;
+      while (!done && curX < avail) {
+        let bi = 0;
+        let appended = false;
+        while (bi < BREAK_CHARS.length) {
+          const ch = BREAK_CHARS[bi];
+          let idx = text.indexOf(ch, pos);
+          if (bi === 0 && idx === pos) {
+            // Salto de línea explícito: cierra la línea actual (aunque vacía).
+            curX = 1;
+            done = true;
+            break;
           }
-          break;
-        }
-        const seg = text.substring(pos, idx);
-        const w = this.font.stringWidth(seg);
-        if (curX + w <= avail) {
+          if (bi !== 0 && idx !== -1 && idx <= pos + 1) {
+            idx = text.indexOf(ch, pos + 1);
+          }
+          if (idx === -1) {
+            idx = text.length;
+          } else if (bi !== 0 && bi !== 1) {
+            idx++;
+          }
+          if (pos === idx) { bi++; continue; }
+          const w = this.font.stringWidth(text.substring(pos, idx));
+          if (curX + w > avail) { bi++; continue; }
           curX += w;
-          bestEnd = idx;
-          bestWidth = curX;
-        } else {
-          if (bestEnd === -1) {
-            bestEnd = idx;
-            bestWidth = curX;
-          }
+          pos = idx;
+          appended = true;
+          if (bi === 0) done = true;
           break;
         }
+        if (done) break;
+        if (!appended) done = true;
       }
-      if (bestEnd === -1) {
-        bestEnd = text.length;
-      }
-      if (bestWidth === 0 && bestEnd > pos) {
+      if (curX === 0) {
+        // Palabra más ancha que la línea: se recorta carácter a carácter.
         let buf = '';
-        let i = pos;
-        while (i < text.length && this.font.stringWidth(buf) < avail) {
-          buf += text[i];
-          i++;
+        let count = 0;
+        let p = lineStart;
+        while (p < text.length) {
+          if (this.font.stringWidth(buf) < avail) {
+            buf += text.charAt(p);
+          } else {
+            if (count > 0) {
+              count--;
+              buf = buf.substring(0, count);
+            }
+            break;
+          }
+          p++;
+          count++;
         }
-        if (i > pos + 1) i--;
-        bestEnd = i;
+        lineStart += count;
+        lines.push(buf);
+      } else {
+        lines.push(text.substring(lineStart, pos));
+        lineStart = pos;
       }
-      lines.push(text.substring(pos, bestEnd));
-      pos = bestEnd;
-      if (pos < text.length && text[pos - 1] === '\n') {
-      } else if (pos < text.length && text[pos - 1] === ' ') {
+      if (lineStart >= 0 && lineStart < text.length) {
+        if (text.charAt(lineStart) === '\n') lineStart++;
+        if (lineStart < text.length && text.charAt(lineStart) === ' ') lineStart++;
       }
-      lineNum++;
+      lineIndex++;
     }
     this.lines = lines;
 
