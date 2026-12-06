@@ -537,13 +537,17 @@ export class i extends Screen {
     this.b = Array(9).fill(null);
     this.hero = { a() {}, d() {}, c() {}, e() {} };
     this.h = 0;
-    // El Java restaura d/e desde el record 'w' (i.java:6382/6390), que el
-    // puerto no inicializa. Dejar (0,0) situaba al jugador en la esquina de
-    // borde: la fila 0 es tipo 6 y la fila 1 no tiene ninguna casilla
-    // transitable, así que ningún paso podía sacarlo de ahí. (13,29) tiene
-    // las ocho casillas vecinas transitables y permite verificar el mapa.
-    this.d = 13;
-    this.e = 29;
+    // i.g() carga la casilla de salida desde los bytes 2/3 de ck.bin
+    // (`d = data[2]; e = data[3]; U = e`), que loadTileData deja en
+    // startX/startY. resetGameState corre también en el constructor (antes
+    // de loadTileData), así que en la primera pasada startX/startY aún no
+    // existen: se conserva (13,29) como respaldo. Java separa por descriptor
+    // las coordenadas byte d/e de los flags booleanos d/e: los flags viven
+    // en dFlag/eFlag para no pisar la posición del jugador.
+    this.d = Number.isFinite(this.startX) ? this.startX : 13;
+    this.e = Number.isFinite(this.startY) ? this.startY : 29;
+    this.dFlag = false;
+    this.eFlag = false;
 
     this.sVal = 0;
     this.rVal = 0;
@@ -671,8 +675,12 @@ isDaytime() {
       let off = 0;
       this.mapW = data[off++] & 0xFF;
       this.mapH = data[off++] & 0xFF;
-      this.viewportW = data[off++] & 0xFF;
-      this.viewportH = data[off++] & 0xFF;
+      // i.g() bytes 2/3 are the player start tile (d:B / e:B), not viewport
+      // dimensions: `this.d = data[2]; this.e = data[3]; U = e`. The old
+      // viewportW/viewportH names were never read anywhere else.
+      this.startX = data[off++] & 0xFF;
+      this.startY = data[off++] & 0xFF;
+      this.U = this.startY;
       const tileCount = this.mapW * this.mapH;
       this.tileData = new Int16Array(tileCount);
       this.tileFlags = new Uint8Array(tileCount);
@@ -809,6 +817,40 @@ isDaytime() {
               this.frameData[f++] = data[off++];
           } 
         } 
+      }
+// Java i.g() 1200-1508: every kind-5 node owns a pack of five entities. The
+// node's sprite is the tile's (bits >> 9) & 15 at the node coords. The Java
+// randomises the slot with r(int) and then a(slot, 5) snaps it back onto the
+// nearest kind-5 node whose tile sprite matches, so the whole pack ends up on
+// the node tile. Java also writes m = 4, n = 0, h = 4 (not booleans).
+      const packSprites = [];
+      for (let i = 0; i < nodeCount; i++) {
+        if (this.nodeKind[i] === 5) {
+          packSprites.push(this.tileFieldBits(this.nodeX[i], this.nodeY[i], 9, 7680));
+        }
+      }
+      for (let i = 0; i < packSprites.length; i++) {
+        const base = propCount + i * 5;
+        for (let k = 0; k < 5; k++) {
+          const slot = base + k;
+          if (slot >= entSlots) break;
+          this.entAlive[slot] = true;
+          this.entSprite[slot] = packSprites[i];
+          this.entM[slot] = 4;
+          this.entN[slot] = 0;
+          this.entFacing[slot] = 4;
+          this.placeEntity(slot);
+          for (let n = 0; n < nodeCount; n++) {
+            if (this.nodeKind[n] === 5 &&
+                this.tileFieldBits(this.nodeX[n], this.nodeY[n], 9, 7680) === packSprites[i]) {
+              this.entX[slot] = this.nodeX[n];
+              this.entY[slot] = this.nodeY[n];
+              this.entPX[slot] = this.nodeX[n];
+              this.entPY[slot] = this.nodeY[n];
+              break;
+            }
+          }
+        }
       }
       this.ckConsumed = off;
     } catch (_e) {}
@@ -1117,7 +1159,7 @@ isDaytime() {
             this.resetDialogScroll();
             return;
           }
-          if (this.e === 0) {
+          if (!this.eFlag) {
             this.showMessageDialog(111, null, 32);
             return;
           }
@@ -1199,7 +1241,13 @@ isDaytime() {
         } else if (b1 > 7) {
           b1 -= 8;
         }
-        if (b2 === 27 && b3 === 39 && this.aCam !== null && this.bCam !== null && this.C !== 0) {
+        // i.java:1057 gates this with the boolean flags a:Z/b:Z, which are
+        // false on a new game. The port compared aCam/bCam (always non-null
+        // arrays), so the check was always true. Since the player now starts
+        // on (27,39), every turn kept b2/b3 at that tile and fired story r=7,
+        // freezing movement. Requiring an actual position change restores
+        // turning while still triggering the exit when walking onto the tile.
+        if ((b2 !== this.d || b3 !== this.e) && b2 === 27 && b3 === 39 && this.C !== 0) {
           this.x = true;
           this.calcScore();
           this.hero.a();
@@ -1225,7 +1273,7 @@ isDaytime() {
             }
             this.X = 0;
           }
-          if (this.e !== 0) {
+          if (this.eFlag) {
             let j = this.readTileBits(b2, b3, 0, 7);
             let k = this.readTileBits(b2, b3, 13, 57344);
             // Java: `j == 3 || j == 0`. En este mapa los tipos 1/2/4/5 son
@@ -1248,15 +1296,19 @@ isDaytime() {
             this.showMessageDialog(116, null, 32);
           } else {
             this.c = false;
-            this.d = 0;
+            this.dFlag = false;
             this.r = -1;
             this.prevX = this.d;
             this.g = this.e;
             this.d = b2;
             this.e = b3;
             this.updateWeatherParticles(1);
-            if (this.J === 0 && this.m === -1) {
-              this.J = 1;
+            // Java `J` aquí es el boolean de otro inner class (i.java:136),
+            // no el int de la banda de cielo (ese vive en skyBand). Sin esto
+            // la comparación `=== 0` era siempre falsa y el mensaje 72
+            // (tutorial de movimiento) nunca aparecía.
+            if (!this.J && this.m === -1) {
+              this.J = true;
               this.v = true;
               this.showMessageDialog(72, null, 86);
             }
@@ -1347,10 +1399,10 @@ isDaytime() {
         let k = this.readTileBits(this.d, this.e, 13, 57344);
         if (this.h) {
           this.h = false;
-        } else if (this.o === this.p && (this.l === null || this.c !== null || this.e !== 0 || k === 2 || k === 4) && this.m === -1 && this.readTileBits(this.d, this.e, 0, 7) !== 7) {
+        } else if (this.o === this.p && (this.l === null || this.c !== null || this.eFlag || k === 2 || k === 4) && this.m === -1 && this.readTileBits(this.d, this.e, 0, 7) !== 7) {
           if (this.C !== 0) {
             this.showMessageDialog(224, null, -1);
-          } else if ((k === null || this.c !== null || this.e !== 0 || k === 2 || k === 4) && !this.legacyEntityLookupA(this.d, this.e, 5)) {
+          } else if ((k === null || this.c !== null || this.eFlag || k === 2 || k === 4) && !this.legacyEntityLookupA(this.d, this.e, 5)) {
             this.showMessageDialog(95, null, 32);
             this.F = 1;
             this.u = 0;
@@ -1489,10 +1541,10 @@ isDaytime() {
     let b = this.A[this.o * 2 + 1];
     let j = this.o * 2;
     let k = this.readTileBits(this.d, this.e, 13, 57344);
-    if (this.o === this.p && (this.l === null || this.c !== null || this.e !== 0 || k === 2 || k === 4) && this.m === -1 && this.readTileBits(this.d, this.e, 0, 7) !== 7) {
-      return this.C !== 0 ? false : (((k === null || this.c !== null || this.e !== 0 || k === 2 || k === 4) && !this.legacyEntityLookupA(this.d, this.e, 5)));
+    if (this.o === this.p && (this.l === null || this.c !== null || this.eFlag || k === 2 || k === 4) && this.m === -1 && this.readTileBits(this.d, this.e, 0, 7) !== 7) {
+      return this.C !== 0 ? false : (((k === null || this.c !== null || this.eFlag || k === 2 || k === 4) && !this.legacyEntityLookupA(this.d, this.e, 5)));
     }
-    if (this.e === 0 || this.A[j] === 4 || this.A[j] === 3 || this.A[j] === 6 || this.A[j] === 9 || this.A[j] === 5) {
+    if (!this.eFlag || this.A[j] === 4 || this.A[j] === 3 || this.A[j] === 6 || this.A[j] === 9 || this.A[j] === 5) {
       switch (this.A[j]) {
         case 25:
           return ((this.B === 5 || this.B === 4) && this.l !== null && this.C !== 0) ? false : ((this.l === null && this.legacyEntityLookupB(this.d, this.e, 7, 0) && b !== null) ? true : (this.l !== null));
@@ -1511,9 +1563,9 @@ isDaytime() {
         case 14:
           return (j && b > 0 && (this.B === 1 || this.B === 2 || this.B === 3)) ? true : ((this.l === null && b > 0 && this.C < 100 && (this.legacyEntityLookupB(this.d, this.e, 1, 1) || (this.legacyEntityLookupB(this.d, this.e, 3, 1) && this.c !== null))));
         case 24:
-          return (j && b > 0 && (this.B === 4 || this.B === 5)) ? true : ((b > 0 && this.d !== 0 && k === 4));
+          return (j && b > 0 && (this.B === 4 || this.B === 5)) ? true : ((b > 0 && this.dFlag && k === 4));
         case 12:
-          if ((k === 2 || k === 4) && b > 0 && this.d === 0) return true;
+          if ((k === 2 || k === 4) && b > 0 && !this.dFlag) return true;
           if (this.l === null && b > 0) {
             if (this.legacyEntityLookupB(this.d, this.e, 1, 0)) return true;
             if (this.c !== null && this.legacyEntityLookupB(this.d, this.e, 3, 0)) return true;
@@ -1527,15 +1579,15 @@ isDaytime() {
         case 23:
           return (!j && (k === 0 || k === 1));
         case 16:
-          return ((k === 2 || k === 4) && this.d === 0);
+          return ((k === 2 || k === 4) && !this.dFlag);
         case 10:
           return (this.legacyEntityLookupA(this.d, this.e, 6) && this.l === null);
         case 7:
-          return (this.d !== 0 && k === 4 && this.x === 3);
+          return (this.dFlag && k === 4 && this.x === 3);
         case 13:
           return (this.l === null && this.legacyEntityLookupA(this.d, this.e, 2));
         case 4:
-          return (this.legacyEntityLookupA(this.d, this.e, 2) && (!j || this.e !== 0));
+          return (this.legacyEntityLookupA(this.d, this.e, 2) && (!j || this.eFlag));
         case 11:
           return ((this.l === null || this.c !== null) && b > 0 && (this.legacyEntityLookupB(this.d, this.e, 1, 1) || this.legacyEntityLookupB(this.d, this.e, 3, 1)) && this.l < this.h.g.length);
         case 15:
@@ -1559,12 +1611,12 @@ isDaytime() {
     let k = this.readTileBits(this.d, this.e, 13, 57344);
     let m = j;
     this.o = 0;
-    if (this.e !== 0) {
+    if (this.eFlag) {
       m += j;
     } else {
       if (k === 1 || k === 0 || k === 4 || k === 2) {
         m += j;
-        this.d = 0;
+        this.dFlag = false;
       }
       if (this.legacyEntityLookupB(this.d, this.e, 1, 1) || (this.legacyEntityLookupB(this.d, this.e, 3, 1) && this.c !== null)) m += j;
     }
@@ -1787,7 +1839,7 @@ isDaytime() {
           for (b1 = 0; b1 < this.p.length; b1++) this.p[b1] = 0;
           for (b1 = 0; b1 < this.q.length; b1++) this.q[b1] = 0;
           this.l = true;
-          if ((this.B === 6 || this.B === 7) && this.e === 0 && this.A[this.o * 2] !== 1) {
+          if ((this.B === 6 || this.B === 7) && !this.eFlag && this.A[this.o * 2] !== 1) {
             this.selectItemSlot(8);
             return;
           }
@@ -1806,7 +1858,7 @@ isDaytime() {
         }
       }
     }
-    if ((!bool1 && !bool2) || this.c !== null || this.d !== 0) {
+    if ((!bool1 && !bool2) || this.c !== null || this.dFlag) {
       let b;
       for (b = 0; b < this.r.length; b++) {
         if (this.s[b] === this.d && this.t[b] === this.e && this.u[b] !== 2) {
@@ -1917,7 +1969,7 @@ isDaytime() {
         }
       }
       for (b = 0; b < this.w.length; b++) {
-        if (this.x[b] === this.d && this.y[b] === this.e && this.z[b] !== 2 && this.C === 0 && this.e === 0) {
+        if (this.x[b] === this.d && this.y[b] === this.e && this.z[b] !== 2 && this.C === 0 && !this.eFlag) {
           this.q = b;
           this.r = true;
           if (this.w[b] === 20 && (this.g[this.d + this.e * b] & 0x2) === 0) {
@@ -2194,7 +2246,7 @@ isDaytime() {
     let bool = false;
     if (this.aProgress >= 30 && this.I === 0 && this.C === 0) {
       this.c = false;
-      this.e = 0;
+      this.eFlag = false;
       this.G = false;
       bool = true;
       this.C = 1;
@@ -4276,7 +4328,7 @@ isDaytime() {
         i._drawMinimapTile.call(this, ax, ay, minimapX, minimapY, paramGraphics);
       }
     }
-    cRes.drawSprite(this.g[this.h], (this.d - minimapX) * 9 + 4, (this.e - minimapY) * 9 + 4, paramGraphics);
+    cRes.drawSprite(this.gVals[this.h], (this.d - minimapX) * 9 + 4, (this.e - minimapY) * 9 + 4, paramGraphics);
   }
   
   renderFrameBorder(paramInt1, paramInt2, paramInt3, paramInt4, paramGraphics) {
@@ -4778,9 +4830,10 @@ isDaytime() {
         return;
       }
     }
-    if (this.d === paramByte1 && this.e === paramByte2) {
-      c.a(px + 4, py + 4, 99, paramGraphics);
-    }
+    // Java i.java:5171-5240 does not paint the player here: the 5x5 minimap
+    // marks it with the directional red triangle (gVals) in
+    // _renderMinimapInner. The old sprite 99 (blue car) drawn on the player's
+    // tile was the "car instead of triangle" bug.
   }
   
   static _drawRectOutline(paramInt1, paramInt2, paramInt3, paramGraphics) {
@@ -5010,7 +5063,7 @@ isDaytime() {
           c.a(i4 * j + i2 + (j >> 1), i8 * j + i3 + (j >> 1), 100, paramGraphics); 
       } 
     } 
-    c.a(d * j + i2 + (j >> 1), e * j + i3 + (j >> 1), g[h], paramGraphics);
+    c.a(d * j + i2 + (j >> 1), e * j + i3 + (j >> 1), this.gVals[this.h], paramGraphics);
     if (j === 1) {
       n += 30;
       i2 -= 15;

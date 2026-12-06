@@ -1362,4 +1362,52 @@ log_analysis_2026_11_18:
       - "node --check src/game/d.js, src/game/e.js y src/game/h.js -> OK."
       - "npm test -> 33/33."
 
+  new_game_boot_fix_2026_12_06:
+    source: >
+      Reporte del usuario: la partida nueva debe arrancar en la posicion del
+      mapa original, mostrar el dialogo inicial y generar el NPC inicial; el
+      marcador del jugador debe ser el triangulo rojo, no el coche.
+    diagnosis:
+      start: >
+        i.g() (loadTileData) lee la casilla de salida de los bytes 2/3 de
+        ck.bin: d = data[2]; e = data[3]; U = e. El puerto los llamaba
+        viewportW/viewportH y resetGameState imponia (13,29), asi que la
+        partida nunca arrancaba en (27,39).
+      dialog: >
+        El decompilador mezcla por descriptor los campos byte d/e (posicion)
+        con booleanos d/e (flags). El puerto comparaba this.e (coordenada Y)
+        con 0 en las ramas de dialogo y en advanceClock, asi que la rama
+        overworld nunca corria, nunca se mostraba el mensaje 72 y el reloj se
+        corrompia. Ademas J es un boolean de otro inner class (i.java:136),
+        no el int de la banda de cielo; `J === 0` era siempre falso.
+      marker: >
+        El minimapa pintaba this.g[this.h] (this.g no es gVals) y
+        _drawMinimapTile dibujaba el sprite 99 (coche azul) sobre la casilla
+        del jugador. Java pinta gVals[h] en _renderMinimapInner y NO pinta al
+        jugador en a(byte,byte,int,int,Graphics) (i.java:5171-5240).
+      npc: >
+        Faltaba el bloque final de i.g() (1200-1508): por cada nodo tipo 5 se
+        crean 5 entidades con el sprite del tile y se reajustan al nodo.
+    change:
+      - "loadTileData: bytes 2/3 -> startX/startY y U = startY."
+      - "resetGameState: d/e desde startX/startY (fallback 13/29) y nuevos flags dFlag/eFlag."
+      - "Usos booleanos de d/e migrados a dFlag/eFlag (dialogo, canActivateItem, calcAmbientByHour, advanceClock)."
+      - "Mensaje 72: `!this.J && this.m === -1` con this.J boolean."
+      - "Checkpoint (27,39): exige cambio de casilla; antes aCam/bCam (siempre no-null) lo disparaban al girar y congelaban el juego con story r=7."
+      - "_renderMinimapInner y _renderFullMinimap usan this.gVals[this.h]."
+      - "_drawMinimapTile: eliminado el sprite 99 de la casilla del jugador."
+      - "loadTileData: 5 slots por nodo tipo 5 con entSprite, entM=4, entN=0, entFacing=4 y snap al nodo."
+    known_remaining: >
+      La generacion de NPCs existe, pero el render/interaccion de entidades
+      sigue desactivado (scanEntityInteraction retorna, _renderEntitiesInner
+      indexa this.i/this.o como arrays) y por eso el NPC aun no se ve.
+      Ademas calcScore() esta sin portar: usa identificadores sueltos (h.a,
+      g.length, A) y lanza TypeError si se pisa la casilla (27,39), de modo
+      que update() lo traga y no se completa la salida con r=7.
+    verification:
+      - "Sonda Node: turnLeft/turnRight cambian h (7/0) sin mover ni disparar story."
+      - "Sonda Node: forward (27,39)->(27,38) y mensaje 72; girar sigue funcionando."
+      - "node --check src/game/i.js -> OK."
+      - "npm test -> 33/33."
+
 
