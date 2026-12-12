@@ -51,7 +51,11 @@ overview:
     - order: 4
       stage: "Entity pass 0"
       method: "_renderEntitiesInner(0, g)"
-      behavior: "In the current code, repeats the same clipping dispatch as pass 1."
+      behavior: >
+        Dispatches _drawGroundColumnPass0(), which only handles water tiles
+        (type 7) and routes them through _drawTerrainColumnInner() so the
+        shoreline sprites and their _lineIntersect() clipping run. Land columns
+        are skipped here because _paintGroundBands() already covers them.
     - order: 5
       stage: "Entity pass 2"
       method: "_renderEntitiesInner(2, g)"
@@ -145,7 +149,7 @@ game_sprite_routes:
       far: 3
       dispatch:
         pass_1: "_drawEntityClip(...)"
-        pass_0: "_drawEntityClip(...)"
+        pass_0: "_drawGroundColumnPass0(...) -> _drawTerrainColumnInner(...) for water tiles only"
         pass_2: "_drawEntityMask(...)"
     clipping:
       method: "_drawEntityClip(...)"
@@ -154,6 +158,12 @@ game_sprite_routes:
         clipping boundary. renderCell20() transforms bounds using the day/night
         tables and ends at renderTileColumn16(), which draws gradient lines;
         this path does not draw the entity sprite itself.
+      water_pass_0: >
+        Water columns skip _drawEntityClip in pass 0 and use
+        _drawTerrainColumnInner(), matching Java a(int,Graphics) (javap 8867),
+        which calls a(IIIIIIILGraphics;) (javap 10851). _waterVariantAt()
+        delegates to facingFromTileBits() so the shore quad follows the
+        heading exactly as in Java i.java:7502.
     mask_pass:
       method: "_drawEntityMask(...)"
       receives: "(tileX, tileY, x, y, width, height, columnKind, g)"
@@ -177,7 +187,7 @@ game_sprite_routes:
     method: "_renderMinimapInner(g)"
     behavior:
       - "Draws the minimap tiles."
-      - "Draws the player marker using cRes.drawSprite(this.g[this.h], ...)."
+      - "Draws the player marker using cRes.drawSprite(this.gVals[this.h], ...)."
 
 resource_facade:
   module: "src/game/c.js"

@@ -168,7 +168,7 @@ const spriteGroupByLabel = {
 export class i extends Screen {
   u = new Int16Array(130);
   v = new Int8Array(130);
-  pFlag = new Int8Array(130);
+  pFlag = new Int8Array(100);
   d = Array(130).fill(false);
   e = Array(130).fill(false);
   terrainCols = [11, 14, 12, 11, 13, 12];
@@ -392,7 +392,7 @@ export class i extends Screen {
   nFlag = false;
   FVal = 0;
   oFlag = false;
-  pFlag = new Int8Array(130);
+  pFlag = new Int8Array(100);
   oByte = 0;
   pByte = 0;
   qFlag = false;
@@ -454,7 +454,11 @@ export class i extends Screen {
     this.v = new Int8Array(130);
     this.d = Array(130).fill(false);
     this.e = Array(130).fill(false);
-    this.eArr = new Int16Array(130);
+    // i.g() creates e:[B(200)/f:[B(100) after parsing and fills 100 horizon
+    // scatter pairs (x=-127..127, y=0..127, flag=1). They are static in Java,
+    // so resetGameState() must not wipe them (it runs after loadTileData()).
+    if (!this.eArr) this.eArr = new Int16Array(200);
+    if (!this.pFlag) this.pFlag = new Int8Array(100);
     // i.java:7405-7441 scatters horizon tufts into the Java statics u/v/e with
     // an index counter a. Those names are all reused in the merged inner
     // classes (this.u/this.v are reassigned to plain numbers, this.a is the
@@ -851,6 +855,15 @@ isDaytime() {
             }
           }
         }
+      }
+      // i.javap g() 19424-19470: 100 horizon scatter pairs. e[i]=x in
+      // [-127,127], e[i+1]=y in [0,127], f[i/2]=1; I=93, J=I*40/100=37.
+      this.eArr = new Int16Array(200);
+      this.pFlag = new Int8Array(100);
+      for (let i = 0; i < this.eArr.length; i += 2) {
+        this.eArr[i] = this.randomInt(-127, 127, this.a);
+        this.eArr[i + 1] = this.randomInt(0, 127, this.a);
+        this.pFlag[i >> 1] = 1;
       }
       this.ckConsumed = off;
     } catch (_e) {}
@@ -1487,11 +1500,12 @@ isDaytime() {
   }
 
   static canUseCurrentItemStub(x, y) {
-    // Java b(byte,byte) valida la casilla destino. loadCollisionMap() no está
-    // activa en el port, así que la lista C no existe; al menos rechazamos
-    // coordenadas fuera del mapa para no repetir el atrapamiento en (-1,-1).
-    if (x < 0 || y < 0 || x >= this.mapW || y >= this.mapH) return false;
-    return true;
+    // Java updateEntities gates movement with b(int,int) (javap 1967-1970 /
+    // 7902): in-bounds, false for mountains (type 6 unless class 2/4) and for
+    // class 4 while I != 0. That exact rule is isWalkable().
+    // The port additionally keeps its previous type-7 water block (Java's
+    // bytecode alone would allow stepping on water, which looked wrong).
+    return this.isWalkable(x, y) && this.readTileBits(x, y, 0, 7) !== 7;
   }
 
   static passableForItem(paramInt) {
@@ -3566,7 +3580,7 @@ isDaytime() {
         if (paramInt === 1) {
           i._drawEntityClip.call(this, b2, b3, j, 76, k, 7, m, paramGraphics);
         } else if (paramInt === 0) {
-          i._drawEntityClip.call(this, b2, b3, j, 76, k, 7, m, paramGraphics);
+          i._drawGroundColumnPass0.call(this, b2, b3, j, 76, k, 7, m, paramGraphics);
         } else if (paramInt === 2) {
           i._drawEntityMask.call(this, b2, b3, j, 76, k, 7, m, paramGraphics);
         }
@@ -3589,14 +3603,20 @@ isDaytime() {
         if (paramInt === 1) {
           i._drawEntityClip.call(this, b2, b3, j, 83, k, 20, m, paramGraphics);
         } else if (paramInt === 0) {
-          i._drawEntityClip.call(this, b2, b3, j, 83, k, 20, m, paramGraphics);
+          i._drawGroundColumnPass0.call(this, b2, b3, j, 83, k, 20, m, paramGraphics);
         } else if (paramInt === 2) {
           i._drawEntityMask.call(this, b2, b3, j, 83, k, 20, m, paramGraphics);
         }
       }
-      if (paramInt === 1 || paramInt === 0) {
-        // El suelo por casilla visible ya lo dibuja _paintGroundBands() en
-        // toda la banda H..169; repetirlo aquí sólo duplicaba los sprites.
+      if (paramInt === 1) {
+        return;
+      }
+      if (paramInt === 0) {
+        // Java a(int,Graphics) pass 0 also draws the full-height column
+        // a(d,e,0,103,176,66,0,g) with the player's tile (javap 8867:9088).
+        // _paintGroundBands() already covers that band, so only the water
+        // shore is emitted here to avoid painting every land sprite twice.
+        i._drawGroundColumnPass0.call(this, this.d, this.e, 0, 103, 176, 66, 0, paramGraphics);
         return;
       }
       // Java 4034/4038 call the shadow a(...) for passes 0/1, but 4042 calls
@@ -3702,33 +3722,50 @@ isDaytime() {
       this.K = i1 + 11;
     }
     } catch(_e) {  }
+    // i.javap d(Graphics) 409-528: the first band's near/far colours are
+    // h.a[8][b1] / h.a[9][b1], the second band's are h.a[10][b1] /
+    // h.a[11][b1]. The previous fixed day/night literals left the top of the
+    // quad black because the call below also had its last six arguments
+    // shifted one slot (p8..p13 were j,176,0,176,j instead of 0,j,176,0,176,j).
+    let i11 = 0;
     try {
-    if (i._isDaytime.call(this)) {
-      i6 = (b1 === 1) ? 7842542 : 13314141;
-    } else if (b1 >= 2 && b1 <= 7) {
-      i6 = 13314141;
-    } else {
-      i6 = 1441792;
-    }
+      i6 = hColorThresholds[8][b1] | 0;
+      i11 = hColorThresholds[9][b1] | 0;
+      // C:Z (#31) is the persistent night/story flag; it is not the same as
+      // the C:I life counter kept in this.C. Only tint when it is set and the
+      // clock is outside daytime. a(d,e,6)/a(d,e,5) are the cave/house tile
+      // markers and only apply to slot 0.
+      if (this.nightFlag && !i._isDaytime.call(this)) {
+        i6 = 0;
+        i11 = 1441792;
+      } else if (b1 === 0 && i.isEntityAtTile.call(this, this.d, this.e, 6)) {
+        i6 = 0;
+        i11 = 5632;
+      } else if (b1 === 0 && i.isEntityAtTile.call(this, this.d, this.e, 5)) {
+        i6 = 0;
+        i11 = 1441792;
+      }
     } catch(_e) {  }
     try {
-    i._drawTileGradient.call(this, j, 0, j, i6, 0, 0, 0, j, 176, 0, 176, j, j, paramGraphics, 0, false);
+      i._drawTileGradient.call(this, j, 0, j, i6, i11, 0, 0, 0, j, 176, 0, 176, j, paramGraphics, 0, false);
     } catch(_e) {  }
     let i5;
     try {
-    if (i._isDaytime.call(this)) {
-      i4 = 7842542;
-      i5 = 2669895;
-    } else if (b1 >= 2 && b1 <= 7) {
-      i4 = 13314141;
-      i5 = 7354371;
-    } else {
-      i4 = 1441792;
-      i5 = 6684672;
-    }
+      i4 = hColorThresholds[10][b1] | 0;
+      i5 = hColorThresholds[11][b1] | 0;
+      if (this.nightFlag && !i._isDaytime.call(this)) {
+        i4 = 1441792;
+        i5 = 6684672;
+      } else if (b1 === 0 && i.isEntityAtTile.call(this, this.d, this.e, 6)) {
+        i4 = 5632;
+        i5 = 26112;
+      } else if (b1 === 0 && i.isEntityAtTile.call(this, this.d, this.e, 5)) {
+        i4 = 1441792;
+        i5 = 6684672;
+      }
     } catch(_e) {  }
     try {
-    i._drawTileGradient.call(this, this.H - j, j, this.H, i4, i5, 0, j, 0, this.H, 176, j, 176, this.H, paramGraphics, 0, false);
+      i._drawTileGradient.call(this, this.H - j, j, this.H, i4, i5, 0, j, 0, this.H, 176, j, 176, this.H, paramGraphics, 0, false);
     } catch(_e) {  }
     try {
     if (!i._isDaytime.call(this))
@@ -3804,7 +3841,10 @@ isDaytime() {
     let _eFirst = null;
     try {
     for (i7 = 0; i7 < this.eArr.length; i7 += 2) {
-      if ((i5 = this.eArr[i7 + 1] / 21) < 0) {
+      // Java e[i+1]/21 es división entera (int) y luego se recorta a 0..5.
+      // Con `/` fraccionario gfxDef[i5] quedaba undefined, drawSprite lanzaba
+      // y el catch exterior cancelaba todos los sprites del horizonte.
+      if ((i5 = Math.trunc(this.eArr[i7 + 1] / 21)) < 0) {
         i5 = 0;
       } else if (i5 > 5) {
         i5 = 5;
@@ -4055,26 +4095,26 @@ isDaytime() {
   }
   
   static _waterVariantAt(paramInt1, paramInt2) {
-    // Java i.java:7502/7506 — variant 0..3 of the water shore at (x, y),
-    // from which side the water tile neighbours are, rotated by heading h.
-    const h = this.h & 3;
-    const isWater = (sx, sy) => i.readTileBits.call(this, paramInt1 + sx, paramInt2 + sy, 0, 7) === 7;
-    let up, right, down, left;
-    switch (h) {
-      case 0:
-        up = isWater(0, -1); right = isWater(1, 0); down = isWater(0, 1); left = isWater(-1, 0);
-        break;
-      case 1:
-        up = isWater(0, 1); right = isWater(-1, 0); down = isWater(0, -1); left = isWater(1, 0);
-        break;
-      case 2:
-        up = isWater(-1, 0); right = isWater(0, -1); down = isWater(1, 0); left = isWater(0, 1);
-        break;
-      case 3:
-        up = isWater(1, 0); right = isWater(0, 1); down = isWater(-1, 0); left = isWater(0, -1);
-        break;
-    }
-    return left ? (right ? 3 : 2) : (right ? 1 : (up ? 0 : (down ? 0 : 0)));
+    // Java i.java:7487 calls a(int,int) (javap 20621 / i.java:7502) to pick the
+    // 0..3 water shore variant; that helper is facingFromTileBits(), built on
+    // renderSpriteOffset(). The old hand-written cardinal switch had the
+    // headings mislabelled, so the shore quads rotated to the wrong side.
+    return this.facingFromTileBits(paramInt1, paramInt2);
+  }
+
+  static _drawGroundColumnPass0(paramInt1, paramInt2, paramInt3, paramInt4, paramInt5, paramInt6, paramInt7, paramGraphics) {
+    // Java a(int,Graphics) pass 0 (javap 8867:8949 / 9047 / 9088) paints each
+    // entity column with a(IIIIIIILGraphics;) (i.javap 10851), i.e. the
+    // _drawTerrainColumnInner() path that clips the water shore with
+    // _lineIntersect(). The port used to route pass 0 to _drawEntityClip(),
+    // which only emits the water gradient, so water tiles never ran the ground
+    // sprite renderer and their shoreline sprites were missing.
+    // _paintGroundBands() already covers every land band; drawing land columns
+    // here too would double every ground sprite, so only water tiles are
+    // rendered from this pass.
+    if (typeof paramInt1 !== 'number' || typeof paramInt2 !== 'number') return;
+    if (i.readTileBits.call(this, paramInt1, paramInt2, 0, 7) !== 7) return;
+    i._drawTerrainColumnInner.call(this, paramInt1, paramInt2, paramInt3, paramInt4, paramInt5, paramInt6, paramInt7, paramGraphics);
   }
 
   static _drawTerrainColumn(paramInt1, paramInt2, paramInt3, paramInt4, paramInt5, paramInt6, paramInt7, paramGraphics) {
@@ -4212,7 +4252,7 @@ isDaytime() {
     let j;
     if ((j = paramInt1 * (paramInt8 - paramInt6) + paramInt3 * (paramInt6 - paramInt8) + paramInt7 * (paramInt4 - paramInt2) + paramInt5 * (paramInt2 - paramInt4)) === 0)
       return -1; 
-    let k = (paramInt1 * (paramInt8 - paramInt6) + paramInt5 * (paramInt2 - paramInt8) + paramInt7 * (paramInt6 - paramInt2) << 8) / j;
+    let k = Math.trunc((paramInt1 * (paramInt8 - paramInt6) + paramInt5 * (paramInt2 - paramInt8) + paramInt7 * (paramInt6 - paramInt2) << 8) / j);
     return paramInt1 + (k * (paramInt3 - paramInt1) >> 8);
   }
   
@@ -7348,11 +7388,12 @@ isDaytime() {
   }
   
   renderSpriteOffset(paramInt1, paramByte1, paramByte2, paramInt2) {
- ;
-    let j;
-    let l;
-    let b5;
-    let b6;
+    // Java i.java:7506-7625 (javap 20676). paramInt2 is the direction probed
+    // (0=up, 2=right, 4=down, 6=left); the heading h chooses the transform.
+    // The port had the cardinal cases rotated (2/4/6 vs Java 4/6/2) and the
+    // diagonal switch labelled 0/2/4/6 instead of 1/5/7/3, so odd headings
+    // left the lookup tables null and the whole call threw.
+    const heading = (this.h === false ? 0 : (this.h || 0)) & 7;
     let b1 = 0;
     let b2 = 0;
     switch (paramInt2) {
@@ -7369,65 +7410,71 @@ isDaytime() {
         b1 = 1;
         break;
     } 
-    switch (this.h) {
+    switch (heading) {
       case 0:
         return (this.tileFieldBits((paramByte1 + b1), (paramByte2 + b2), 0, 7) === paramInt1);
-      case 2:
-        return (this.tileFieldBits((paramByte1 - b1), (paramByte2 - b2), 0, 7) === paramInt1);
       case 4:
-        return (this.tileFieldBits((paramByte1 + b2), (paramByte2 - b1), 0, 7) === paramInt1);
+        return (this.tileFieldBits((paramByte1 - b1), (paramByte2 - b2), 0, 7) === paramInt1);
       case 6:
+        return (this.tileFieldBits((paramByte1 + b2), (paramByte2 - b1), 0, 7) === paramInt1);
+      case 2:
         return (this.tileFieldBits((paramByte1 - b2), (paramByte2 + b1), 0, 7) === paramInt1);
     } 
     let b3 = 0;
     let b4 = 0;
-    let arrayOfByte1 = null;
-    let arrayOfByte2 = null;
-    switch (this.h) {
-      case 0:
+    let b6;
+    let tableA = null;
+    let tableB = null;
+    switch (heading) {
+      case 1:
         b3 = 1;
         b4 = 3;
-        l = hDirB;
-        arrayOfInt = hDirF;
+        tableA = hDirB;
+        tableB = hDirF;
         break;
-      case 2:
+      case 5:
         b3 = 3;
         b4 = 1;
-        b5 = hDirC;
-        j = hDirG;
+        tableA = hDirC;
+        tableB = hDirG;
         b1 = -b1;
         b2 = -b2;
         break;
-      case 4:
+      case 7:
         b3 = 3;
         b4 = 3;
-        b5 = hDirD;
-        j = hDirI;
+        tableA = hDirD;
+        tableB = hDirI;
         b6 = b1;
         b1 = b2;
         b2 = -b6;
         break;
-      case 6:
+      case 3:
         b3 = 1;
         b4 = 1;
-        b5 = hDirE;
-        j = hDirH;
+        tableA = hDirE;
+        tableB = hDirH;
         b6 = b1;
         b1 = -b2;
         b2 = b6;
         break;
     } 
+    if (tableA === null || tableB === null) return false;
     let k = paramByte1 - this.d + b3;
     let m = paramByte2 - this.e + b4;
+    // Java indexes these tables without bounds checks because the caller only
+    // samples the neighbourhood of the player. Guard anyway so a stale d/e
+    // cannot make the whole render column throw.
+    if (m < 0 || m >= tableB.length || k < 0 || k >= tableB[0].length) return false;
     let b7 = -1;
     let b8 = -1;
-    let n = j[m][k];
+    let n = tableB[m][k];
     let b9 = 0;
     let b10 = 0;
     let bool = false;
-    for (b9 = 0; b9 < b5.length; b9++) {
-      for (b10 = 0; b10 < (b5[0]).length; b10++) {
-        if (n === b5[b9][b10]) {
+    for (b9 = 0; b9 < tableA.length; b9++) {
+      for (b10 = 0; b10 < (tableA[0]).length; b10++) {
+        if (n === tableA[b9][b10]) {
           bool = true;
           break;
         } 
@@ -7435,13 +7482,15 @@ isDaytime() {
       if (bool)
         break; 
     } 
+    if (!bool) return false;
     let i1 = b10 + b1;
     let i2 = b9 + b2;
-    let b11 = b5[i2][i1];
+    if (i2 < 0 || i2 >= tableA.length || i1 < 0 || i1 >= tableA[0].length) return false;
+    let b11 = tableA[i2][i1];
     bool = false;
-    for (b9 = 0; b9 < j.length; b9++) {
-      for (b10 = 0; b10 < (j[0]).length; b10++) {
-        if (b11 === j[b9][b10]) {
+    for (b9 = 0; b9 < tableB.length; b9++) {
+      for (b10 = 0; b10 < (tableB[0]).length; b10++) {
+        if (b11 === tableB[b9][b10]) {
           b7 = b10;
           b8 = b9;
           bool = true;
@@ -7451,6 +7500,7 @@ isDaytime() {
       if (bool)
         break; 
     } 
+    if (!bool) return false;
     if (b7 > k) {
       b1 = 1;
     } else if (b7 < k) {

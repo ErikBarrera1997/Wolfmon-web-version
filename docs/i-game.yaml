@@ -1410,4 +1410,41 @@ log_analysis_2026_11_18:
       - "node --check src/game/i.js -> OK."
       - "npm test -> 33/33."
 
+  mountain_transit_and_water_facing_2026_12_11:
+    source: >
+      Reporte del usuario: portar la transitabilidad de las montañas y corregir
+      el giro de la variante de los sprites de agua (orilla) al cambiar de rumbo.
+    diagnosis:
+      movement: >
+        Java updateEntities usa b(int,int) (javap 7902, invocado en javap
+        1967-1970) como único gate de paso: fuera del mapa -> false; tipo 6 con
+        clase distinta de 2/4 -> false; clase 4 con I != 0 -> false; el resto ->
+        true. isWalkable() ya replicaba esa regla, pero el gate del puerto
+        seguía llamando a canUseCurrentItemStub(), que sólo rechazaba
+        coordenadas fuera del mapa: se podía cruzar la roca/montaña.
+      facing: >
+        renderSpriteOffset() (javap 20676, i.java:7506) rota la sonda de vecino
+        según el rumbo h. El puerto tenía los casos cardinales rotados (2/4/6 en
+        vez de 4/6/2) y el switch diagonal etiquetado 0/2/4/6 en vez de 1/5/7/3;
+        como h impar no coincidía con ningún case, las tablas hDirB..I quedaban
+        null y j[m][k] lanzaba. Además _waterVariantAt() reimplementaba el
+        reparto a mano en vez de llamar a facingFromTileBits() (javap 20621,
+        i.java:7502), que es lo que usa Java en a(IIIIIIILGraphics;) (javap
+        10901).
+    change:
+      - "canUseCurrentItemStub: delega en isWalkable() y conserva el bloqueo de agua tipo 7 (el bytecode solo permitiría el agua; se mantiene la decisión de juego anterior)."
+      - "renderSpriteOffset: casos cardinales 0/4/6/2 y diagonales 1/5/7/3 exactos del bytecode, con guardas de rango en tableB/tableA y heading false normalizado a 0."
+      - "_waterVariantAt: devuelve this.facingFromTileBits(x, y) (Java a(int,int))."
+      - "_lineIntersect: Math.trunc() en la división antes del >> 8 (división entera de Java)."
+    verification:
+      - "Sonda Node: (27,39)->(27,38)->(27,37)->(27,36) con forward; (28,39) montaña y (13,26) agua bloquean; girar izquierda/derecha cambia h."
+      - "Sonda Node: facingFromTileBits(27,30) devuelve 0..3 sin excepción para h=0..7."
+      - "Sonda Node: _drawTerrainColumnInner sobre agua dibuja 194/165/369 sprites según rumbo, sin TypeError."
+      - "node --check src/game/i.js -> OK."
+      - "npm test -> 33/33."
+    known_remaining: >
+      (27,39) sigue llamando a calcScore() antes del gate: al volver a la
+      casilla de salida con vida > 0 el port lanza TypeError y update() lo traga,
+      así que la salida r=7 no se completa. Pendiente de la historia/NPC.
+
 
